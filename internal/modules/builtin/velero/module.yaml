@@ -1,0 +1,137 @@
+id: velero
+name: Velero (copias de Kubernetes)
+version: 1.0.0
+category: 9 · Kubernetes e IaC
+description: "Copia diaria de lo que hay en tu Kubernetes (aplicaciones, configuración, secretos y los datos de sus volúmenes) en un almacenamiento S3, para restaurarlo en este servidor o en otro."
+details: |
+  Velero (Apache-2.0) con su chart oficial de Helm en el espacio de nombres
+  «velero» del Kubernetes de este servidor (módulo k3s), con el plugin de
+  S3 (vale cualquier S3 compatible: Garage, MinIO, Amazon S3…).
+  Guarda los objetos del clúster y, si lo marcas, el contenido de los
+  volúmenes (con su agente en cada nodo, sin instantáneas del proveedor).
+  Las copias de restic del módulo Copias no entienden Kubernetes: esto sí.
+  El S3 tiene que estar en OTRO sitio (otro servidor con Garage, MinIO o
+  un proveedor): desde dentro del clúster no se llega al 127.0.0.1 de
+  este servidor, y una copia en la misma máquina no te salva si la pierdes.
+  En la Terminal: velero backup get, velero restore create --from-backup <copia>.
+  Pide ~300 MB de RAM además de k3s.
+depends: [k3s]
+requires:
+  os: [ubuntu, debian]
+  min_ram_mb: 1500
+uninstall_warning: Quita Velero del clúster (y su orden «velero»). Las copias ya guardadas en el S3 NO se borran.
+variables:
+  - name: velero_s3_url
+    label: Dirección del S3
+    help: "https://s3.ejemplo.com (Garage o MinIO de otro servidor) o la de tu proveedor."
+    type: string
+    required: true
+    pattern: '^https?://[^\s/]+(:[0-9]{1,5})?/?$'
+    pattern_help: "https://dirección (sin bucket ni ruta)"
+  - name: velero_bucket
+    label: Bucket
+    help: Tiene que existir ya. Con Garage, el que crea su módulo («copias»).
+    type: string
+    default: copias
+    required: true
+    pattern: '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    pattern_help: Minúsculas, números, punto y guion (3-63)
+  - name: velero_prefix
+    label: Carpeta dentro del bucket
+    help: Para compartir el bucket con otras copias sin mezclarlas.
+    type: string
+    default: kubernetes
+    pattern: '^[A-Za-z0-9._-]*$'
+    pattern_help: Letras, números, punto, guion y guion bajo
+  - name: velero_region
+    label: Región
+    help: "Garage: «garage». MinIO: «us-east-1». En un proveedor, la suya."
+    type: string
+    default: garage
+    pattern: '^[a-z0-9-]+$'
+    pattern_help: Minúsculas, números y guion
+  - name: velero_access_key
+    label: Access Key
+    help: El ID de la clave S3 (con Garage, «ID de la clave» en sus Contraseñas).
+    type: string
+    required: true
+    pattern: '^[^\s]+$'
+    pattern_help: Sin espacios
+  - name: velero_secret_key
+    label: Secret Key
+    help: Se guarda cifrada en tu bóveda y solo viaja al servidor al aplicar.
+    type: secret
+    required: true
+  - name: velero_insecure_tls
+    label: Aceptar un certificado propio del S3
+    help: Solo si el S3 usa un certificado que no es de una autoridad (autofirmado). Mejor con dominio y Let's Encrypt.
+    type: bool
+    default: false
+  - name: velero_time
+    label: Hora de la copia diaria
+    help: Hora del servidor (HH:MM).
+    type: string
+    default: "02:30"
+    pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+    pattern_help: Formato HH:MM (p. ej. 02:30)
+  - name: velero_keep_days
+    label: Días que se guarda cada copia
+    help: Pasado ese tiempo Velero la borra del S3.
+    type: int
+    default: 30
+    min: 1
+    max: 3650
+  - name: velero_namespaces
+    label: Espacios de nombres que copiar
+    help: Uno por línea. Vacío = todos.
+    type: list
+    default: []
+    pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+    pattern_help: Un nombre de Kubernetes (minúsculas, números y guion)
+  - name: velero_volumes
+    label: Copiar también los datos de los volúmenes
+    help: Con su agente en cada nodo (kopia). Sin esto, solo la configuración del clúster.
+    type: bool
+    default: true
+  - name: velero_run_now
+    label: Hacer una copia al aplicar
+    help: Para comprobar que llega al S3 sin esperar a la noche.
+    type: bool
+    default: true
+  - name: velero_chart_version
+    label: Versión del chart de Helm
+    help: "La 12.2.5 trae Velero 1.18.2. Si la cambias, cambia también el plugin a su pareja (tabla en la web del plugin)."
+    type: string
+    default: 12.2.5
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    pattern_help: X.Y.Z
+  - name: velero_aws_plugin
+    label: Versión del plugin de S3
+    help: "v1.14.x va con Velero 1.18; v1.15.x con Velero 1.19."
+    type: string
+    default: v1.14.5
+    pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+    pattern_help: vX.Y.Z
+links:
+  - label: "Web oficial"
+    url: https://velero.io
+  - label: "Código fuente"
+    url: https://github.com/vmware-tanzu/velero
+  - label: "Compatibilidad del plugin de S3"
+    url: https://github.com/vmware-tanzu/velero-plugin-for-aws#compatibility
+
+# Cómo probarlo (Ayuda → Catálogo → «Probar cada módulo»).
+prueba:
+  lab: "Sí, con dos servidores de pruebas: uno con k3s y Velero, otro con Garage (y su dominio, o la IP con un puerto abierto)."
+  pasos:
+    - "En el segundo servidor, añade «Garage» y aplica; apunta su clave en «Contraseñas»."
+    - "En el primero, añade «Velero» (añade k3s solo), rellena la dirección del Garage, el bucket y la clave, y aplica."
+    - "En la Terminal: kubectl create deploy prueba --image=nginx; velero backup create prueba --wait; kubectl delete deploy prueba; velero restore create --from-backup prueba --wait."
+  comprobar:
+    - "«velero backup-location get» dice «Available»."
+    - "La copia del aplicar sale en «velero backup get» como «Completed», y el deployment «prueba» vuelve tras restaurar."
+  necesita:
+    - "Un S3 fuera de este servidor (Garage de otro servidor, MinIO o un proveedor) con su clave."
+  problemas:
+    - "«Unavailable» en backup-location → dirección, región, bucket o clave mal; mira «kubectl -n velero logs deploy/velero»."
+    - "Copia «PartiallyFailed» → algún volumen no se pudo copiar: «velero backup describe <copia> --details» y «kubectl -n velero get pods» (el agente node-agent tiene que estar en marcha)."

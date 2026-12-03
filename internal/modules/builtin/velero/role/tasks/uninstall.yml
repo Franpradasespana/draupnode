@@ -1,0 +1,23 @@
+---
+- name: Quitar Velero del clúster (las copias del S3 se quedan)
+  ansible.builtin.shell: |
+    command -v k3s >/dev/null || exit 0
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    command -v helm >/dev/null && helm uninstall velero -n velero --wait >/dev/null 2>&1 || true
+    k3s kubectl delete ns velero --ignore-not-found --wait=true --timeout=300s >/dev/null
+    k3s kubectl get crd -o name | grep velero.io | xargs -r k3s kubectl delete >/dev/null
+    k3s kubectl get clusterrolebinding -o name | grep velero | xargs -r k3s kubectl delete >/dev/null
+  when: not ansible_check_mode
+
+- name: Quitar la orden «velero» y sus valores
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/bin/velero
+    - /etc/profile.d/draupnode-velero.sh
+    - "{{ draupnode_secrets_dir }}/.velero-values.yaml"
+
+- name: Nota
+  ansible.builtin.debug:
+    msg: "Velero {{ 'se quitará' if ansible_check_mode else 'quitado' }} del clúster. Las copias guardadas en el S3 siguen allí."

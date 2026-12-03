@@ -1,0 +1,123 @@
+---
+- name: Zona horaria del servidor (la copia sale a su hora, no a la UTC)
+  ansible.builtin.command: timedatectl show -p Timezone --value
+  register: velero_tz
+  changed_when: false
+  failed_when: false
+
+- name: Valores del chart (llevan la clave del S3, solo los lee root)
+  ansible.builtin.copy:
+    dest: "{{ draupnode_secrets_dir }}/.velero-values.yaml"
+    mode: "0600"
+    content: "{{ velero_values | to_nice_yaml(indent=2) }}"
+  vars:
+    velero_hm: "{{ velero_time.split(':') }}"
+    velero_values:
+      initContainers:
+        - name: velero-plugin-for-aws
+          image: "velero/velero-plugin-for-aws:{{ velero_aws_plugin }}"
+          imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - mountPath: /target
+              name: plugins
+      configuration:
+        backupStorageLocation:
+          - name: default
+            provider: aws
+            bucket: "{{ velero_bucket }}"
+            prefix: "{{ velero_prefix }}"
+            default: true
+            config: "{{ {'region': velero_region, 's3ForcePathStyle': 'true', 's3Url': velero_s3_url | regex_replace('/$', '')}
+                        | combine({'insecureSkipTLSVerify': 'true'} if velero_insecure_tls | bool else {}) }}"
+        volumeSnapshotLocation: []
+        defaultVolumesToFsBackup: "{{ velero_volumes | bool }}"
+      credentials:
+        useSecret: true
+        secretContents:
+          cloud: "[default]\naws_access_key_id={{ velero_access_key }}\naws_secret_access_key={{ velero_secret_key }}\n"
+      snapshotsEnabled: false
+      deployNodeAgent: "{{ velero_volumes | bool }}"
+      schedules:
+        diaria:
+          schedule: "{{ ('CRON_TZ=' ~ velero_tz.stdout ~ ' ') if velero_tz.stdout | default('') else '' }}{{ velero_hm[1] | int }} {{ velero_hm[0] | int }} * * *"
+          template:
+            ttl: "{{ (velero_keep_days | int) * 24 }}h0m0s"
+            storageLocation: default
+            includedNamespaces: "{{ velero_namespaces if velero_namespaces | length else ['*'] }}"
+            defaultVolumesToFsBackup: "{{ velero_volumes | bool }}"
+  register: velero_values_file
+  no_log: true
+
+- name: ¿Está ya instalado con estos valores?
+  ansible.builtin.shell: |
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    helm status velero -n velero >/dev/null 2>&1 || { echo falta; exit 0; }
+    v=$(helm list -n velero -f '^velero$' -o json | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r[0]["chart"] if r else "")')
+    [ "$v" = "velero-{{ velero_chart_version }}" ] || echo otra-version
+  register: velero_state
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Instalar o actualizar Velero (chart oficial, puede tardar unos minutos)
+  ansible.builtin.shell: |
+    set -e
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    helm upgrade --install velero velero --repo https://vmware-tanzu.github.io/helm-charts \
+      --version {{ velero_chart_version | quote }} -n velero --create-namespace \
+      -f {{ (draupnode_secrets_dir ~ '/.velero-values.yaml') | quote }} --wait --timeout 10m >/dev/null
+  when: not ansible_check_mode and (velero_values_file.changed or velero_state.stdout | default('') != '')
+
+- name: Orden «velero» de la misma versión (comprobando su suma SHA-256)
+  ansible.builtin.shell: |
+    set -e
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    v=$(helm show chart velero --repo https://vmware-tanzu.github.io/helm-charts --version {{ velero_chart_version | quote }} | awk '/^appVersion:/{print $2}' | tr -d '"')
+    v="v${v#v}"
+    command -v velero >/dev/null && velero version --client-only 2>/dev/null | grep -q "Version: $v$" && exit 0
+    case "$(uname -m)" in x86_64) a=amd64 ;; aarch64|arm64) a=arm64 ;; *) echo "Arquitectura sin velero: $(uname -m)" >&2; exit 1 ;; esac
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+    f="velero-$v-linux-$a.tar.gz"
+    curl -fsSL -o "$t/$f" "https://github.com/vmware-tanzu/velero/releases/download/$v/$f"
+    curl -fsSL -o "$t/CHECKSUM" "https://github.com/vmware-tanzu/velero/releases/download/$v/CHECKSUM"
+    (cd "$t" && grep " $f\$" CHECKSUM | sha256sum -c --quiet)
+    tar -xzf "$t/$f" -C "$t"
+    install -m 0755 "$t/velero-$v-linux-$a/velero" /usr/local/bin/velero
+    echo instalado
+  register: velero_cli
+  changed_when: "'instalado' in velero_cli.stdout"
+  when: not ansible_check_mode
+
+- name: La orden «velero» usa el clúster de k3s
+  ansible.builtin.copy:
+    dest: /etc/profile.d/draupnode-velero.sh
+    mode: "0644"
+    content: |
+      # Draupnode: «velero» usa el Kubernetes de k3s si no hay otro configurado.
+      [ -z "$KUBECONFIG" ] && [ ! -f "$HOME/.kube/config" ] && [ -r /etc/rancher/k3s/k3s.yaml ] && export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+
+- name: Esperar a que llegue al S3 (hasta 2 minutos)
+  ansible.builtin.command: k3s kubectl -n velero get backupstoragelocation default -o jsonpath={.status.phase}
+  register: velero_bsl
+  until: velero_bsl.stdout == 'Available'
+  retries: 24
+  delay: 5
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Copia ahora (desde la programación diaria)
+  ansible.builtin.shell: |
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    n="draupnode-$(date +%Y%m%d-%H%M%S)"
+    velero backup create "$n" --from-schedule velero-diaria --wait >/dev/null 2>&1 || true
+    echo "$n $(velero backup get "$n" -o json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",{}).get("phase","?"))' 2>/dev/null)"
+  register: velero_now
+  when: not ansible_check_mode and velero_run_now | bool and velero_bsl.stdout | default('') == 'Available'
+
+- name: Nota
+  ansible.builtin.debug:
+    msg: >-
+      {% if ansible_check_mode %}Se instalará Velero (chart {{ velero_chart_version }}) con copia diaria a las {{ velero_time }} en {{ velero_s3_url }}/{{ velero_bucket }}/{{ velero_prefix }}.
+      {% elif velero_bsl.stdout | default('') != 'Available' %}Velero instalado, pero NO llega al S3 ({{ velero_bsl.stdout | default('sin estado') or 'sin estado' }}): revisa dirección, región, bucket y clave; detalles con «kubectl -n velero logs deploy/velero».
+      {% else %}Velero llega al S3 y copia cada día a las {{ velero_time }} {{ 'todo el clúster' if not velero_namespaces | length else ('los espacios ' ~ velero_namespaces | join(', ')) }}{{ ' con los datos de los volúmenes' if velero_volumes | bool else ' (sin los datos de los volúmenes)' }}, y guarda cada copia {{ velero_keep_days }} días.{% if velero_now.stdout is defined %} Copia de ahora: {{ velero_now.stdout }}{{ '' if velero_now.stdout.endswith('Completed') else ' (míralo con «velero backup describe ' ~ velero_now.stdout.split(' ')[0] ~ '»)' }}.{% endif %}
+      {% endif %}

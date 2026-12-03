@@ -1,0 +1,87 @@
+# Textos en inglés de «velero» (los ids, variables y valores están en module.yaml).
+name: Velero (Kubernetes backups)
+category: 9 · Kubernetes and IaC
+description: "Daily backup of what is in your Kubernetes (applications, configuration, secrets and the data in their volumes) to S3 storage, to restore it on this server or on another one."
+details: |
+  Velero (Apache-2.0) with its official Helm chart in the «velero»
+  namespace of this server's Kubernetes (k3s module), with the S3 plugin
+  (any S3-compatible storage works: Garage, MinIO, Amazon S3…).
+  It saves the cluster objects and, if you tick it, the contents of the
+  volumes (with its agent on each node, no provider snapshots).
+  The restic backups of the Backups module do not understand Kubernetes: this does.
+  The S3 has to be SOMEWHERE ELSE (another server with Garage, MinIO or a
+  provider): from inside the cluster this server's 127.0.0.1 is not
+  reachable, and a backup on the same machine does not save you if you lose it.
+  In the Terminal: velero backup get, velero restore create --from-backup <backup>.
+  It needs ~300 MB of RAM on top of k3s.
+uninstall_warning: Removes Velero from the cluster (and its «velero» command). The backups already stored in S3 are NOT deleted.
+variables:
+  velero_s3_url:
+    label: S3 address
+    help: https://s3.example.com (Garage or MinIO on another server) or your provider's.
+    pattern_help: https://address (without bucket or path)
+  velero_bucket:
+    label: Bucket
+    help: It must already exist. With Garage, the one its module creates («copias»).
+    pattern_help: Lowercase letters, numbers, dot and hyphen (3-63)
+  velero_prefix:
+    label: Folder inside the bucket
+    help: To share the bucket with other backups without mixing them.
+    pattern_help: Letters, numbers, dot, hyphen and underscore
+  velero_region:
+    label: Region
+    help: "Garage: «garage». MinIO: «us-east-1». With a provider, theirs."
+    pattern_help: Lowercase letters, numbers and hyphen
+  velero_access_key:
+    label: Access Key
+    help: The S3 key ID (with Garage, «ID de la clave» in its Passwords).
+    pattern_help: No spaces
+  velero_secret_key:
+    label: Secret Key
+    help: It is stored encrypted in your vault and only travels to the server when applying.
+  velero_insecure_tls:
+    label: Accept the S3's own certificate
+    help: Only if the S3 uses a certificate not issued by an authority (self-signed). Better with a domain and Let's Encrypt.
+  velero_time:
+    label: Daily backup time
+    help: Server time (HH:MM).
+    pattern_help: Format HH:MM (e.g. 02:30)
+  velero_keep_days:
+    label: Days each backup is kept
+    help: After that, Velero deletes it from S3.
+  velero_namespaces:
+    label: Namespaces to back up
+    help: One per line. Empty = all.
+    pattern_help: A Kubernetes name (lowercase letters, numbers and hyphen)
+  velero_volumes:
+    label: Also back up the volumes' data
+    help: With its agent on each node (kopia). Without this, only the cluster configuration.
+  velero_run_now:
+    label: Make a backup when applying
+    help: To check that it reaches S3 without waiting for the night.
+  velero_chart_version:
+    label: Helm chart version
+    help: 12.2.5 ships Velero 1.18.2. If you change it, change the plugin to its pair too (table on the plugin's site).
+    pattern_help: X.Y.Z
+  velero_aws_plugin:
+    label: S3 plugin version
+    help: v1.14.x goes with Velero 1.18; v1.15.x with Velero 1.19.
+    pattern_help: vX.Y.Z
+links:
+- Official website
+- Source code
+- S3 plugin compatibility
+prueba:
+  lab: "Yes, with two test servers: one with k3s and Velero, another one with Garage (and its domain, or the IP with an open port)."
+  pasos:
+    - "On the second server, add «Garage» and apply; note its key in «Passwords»."
+    - "On the first one, add «Velero» (it adds k3s by itself), fill in the Garage address, the bucket and the key, and apply."
+    - "In the Terminal: kubectl create deploy prueba --image=nginx; velero backup create prueba --wait; kubectl delete deploy prueba; velero restore create --from-backup prueba --wait."
+  comprobar:
+    - "«velero backup-location get» says «Available»."
+    - "The backup made when applying shows in «velero backup get» as «Completed», and the «prueba» deployment comes back after restoring."
+  necesita:
+    - "An S3 outside this server (Garage on another server, MinIO or a provider) with its key."
+  problemas:
+    - "«Unavailable» in backup-location → wrong address, region, bucket or key; see «kubectl -n velero logs deploy/velero»."
+    - "«PartiallyFailed» backup → some volume could not be copied: «velero backup describe <backup> --details» and «kubectl -n velero get pods» (the node-agent must be running)."

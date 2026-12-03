@@ -1475,3 +1475,18 @@ otro», descartada).
 - Nueva plantilla de serie (la 12.ª): Home Assistant, Samba, Syncthing y WireGuard, además de la base. Pensada para
   un servidor en casa: Home Assistant solo ve los aparatos de la red en la que está el servidor, y Samba escucha solo
   en la red local o en la VPN. En quien ya tenga las demás, aparece sola al abrir la app.
+
+## 2026-12-03 · 0.79.0 · Módulo Velero (copias de Kubernetes)
+
+- Nuevo módulo «Velero (copias de Kubernetes)» en la categoría Kubernetes e IaC (depende de k3s): instala Velero con
+  su chart oficial de Helm (12.2.5 = Velero 1.18.2) y el plugin de S3 (v1.14.5, su pareja), en el espacio
+  `velero`. Guarda en cualquier S3 compatible (Garage de otro servidor, MinIO, un proveedor): dirección, bucket,
+  carpeta, región, Access Key y Secret Key (en la bóveda), con opción de aceptar un certificado propio.
+- Copia diaria a la hora del servidor (`CRON_TZ` con su zona), días que se guarda cada copia, espacios de nombres
+  (vacío = todos) y, si se marca, los datos de los volúmenes con su agente en cada nodo (kopia, sin instantáneas).
+  Al aplicar espera a que el destino quede «Available» y, si se marca, hace una copia para comprobarlo.
+- Instala la orden `velero` de la misma versión que el chart, comprobando su SHA-256, y la deja apuntando al
+  clúster de k3s. Los valores del chart (con la clave) quedan en la carpeta de secretos, solo para root.
+- Desinstalar quita Velero, sus CRD y la orden; las copias del S3 no se tocan. Guía «Probar cada módulo» incluida.
+- Sin probar aún en un servidor con k3s: los valores generados se han comprobado con Ansible y contra las
+  plantillas del chart.
